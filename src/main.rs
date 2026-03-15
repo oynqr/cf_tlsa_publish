@@ -14,7 +14,6 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
@@ -42,12 +41,12 @@ struct Args {
     ttl: u32,
 
     /// Path to a file containing the Cloudflare DNS API token (plain text)
-    #[arg(long)]
-    dns_token_file: PathBuf,
+    #[arg(long, env)]
+    cf_dns_api_token: String,
 
     /// Path to a file containing the Cloudflare zone API token (plain text)
-    #[arg(long)]
-    zone_token_file: PathBuf,
+    #[arg(long, env)]
+    cf_zone_api_token: String,
 
     /// Hex-encoded SHA-256 SPKI fingerprint of the current certificate key
     #[arg(long)]
@@ -247,15 +246,6 @@ fn main() -> Result<()> {
 
     let args = Args::parse();
 
-    // Read token from file; trim trailing whitespace so editors that append a
-    // newline don't silently break authentication.
-    let dns_token = std::fs::read_to_string(&args.dns_token_file)
-        .with_context(|| format!("read token file {:?}", args.dns_token_file))?;
-    let dns_token = dns_token.trim().to_owned();
-    let zone_token = std::fs::read_to_string(&args.zone_token_file)
-        .with_context(|| format!("read token file {:?}", args.zone_token_file))?;
-    let zone_token = zone_token.trim().to_owned();
-
     // Normalise hashes to lowercase so comparisons are case-insensitive.
     let current_hash = args.current_hash.to_lowercase();
     let next_hash = args.next_hash.to_lowercase();
@@ -263,7 +253,7 @@ fn main() -> Result<()> {
     info!("current SPKI hash: {}", current_hash);
     info!("next SPKI hash: {}", next_hash);
 
-    let client = CfClient::new(dns_token, zone_token);
+    let client = CfClient::new(args.cf_dns_api_token, args.cf_zone_api_token);
 
     let zone_id = client.zone_id(&args.zone)?;
     info!("resolved zone '{}' -> '{}'", args.zone, zone_id);
