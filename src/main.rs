@@ -41,9 +41,13 @@ struct Args {
     #[arg(long, default_value_t = 3600)]
     ttl: u32,
 
-    /// Path to a file containing the Cloudflare API token (plain text)
+    /// Path to a file containing the Cloudflare DNS API token (plain text)
     #[arg(long)]
-    token_file: PathBuf,
+    dns_token_file: PathBuf,
+
+    /// Path to a file containing the Cloudflare zone API token (plain text)
+    #[arg(long)]
+    zone_token_file: PathBuf,
 
     /// Hex-encoded SHA-256 SPKI fingerprint of the current certificate key
     #[arg(long)]
@@ -97,20 +101,30 @@ struct CreateRecord<'a> {
 }
 
 struct CfClient {
-    token: String,
+    dns_token: String,
+    zone_token: String,
     agent: Agent,
 }
 
+fn auth_header(token: &String) -> String {
+    format!("Bearer {}", token)
+}
+
 impl CfClient {
-    fn new(token: String) -> Self {
+    fn new(dns_token: String, zone_token: String) -> Self {
         Self {
-            token,
+            dns_token,
+            zone_token,
             agent: Agent::new_with_defaults(),
         }
     }
 
-    fn auth_header(&self) -> String {
-        format!("Bearer {}", self.token)
+    fn dns_auth_header(&self) -> String {
+        auth_header(&self.dns_token)
+    }
+
+    fn zone_auth_header(&self) -> String {
+        auth_header(&self.zone_token)
     }
 
     /// Resolve a zone name to its Cloudflare zone ID.
@@ -122,7 +136,7 @@ impl CfClient {
         let mut response = self
             .agent
             .get(&url)
-            .header("Authorization", &self.auth_header())
+            .header("Authorization", &self.zone_auth_header())
             .call()
             .context("GET zones")?;
 
@@ -149,7 +163,7 @@ impl CfClient {
         let mut response = self
             .agent
             .get(&url)
-            .header("Authorization", &self.auth_header())
+            .header("Authorization", &self.dns_auth_header())
             .call()
             .context("GET dns_records")?;
 
@@ -183,7 +197,7 @@ impl CfClient {
         let mut response = self
             .agent
             .post(&url)
-            .header("Authorization", &self.auth_header())
+            .header("Authorization", &self.dns_auth_header())
             .send_json(serde_json::to_value(&body)?)
             .context("POST dns_records")?;
 
@@ -204,7 +218,7 @@ impl CfClient {
         let mut response = self
             .agent
             .delete(&url)
-            .header("Authorization", &self.auth_header())
+            .header("Authorization", &self.dns_auth_header())
             .call()
             .context("DELETE dns_record")?;
 
@@ -235,9 +249,12 @@ fn main() -> Result<()> {
 
     // Read token from file; trim trailing whitespace so editors that append a
     // newline don't silently break authentication.
-    let token = std::fs::read_to_string(&args.token_file)
-        .with_context(|| format!("read token file {:?}", args.token_file))?;
-    let token = token.trim().to_owned();
+    let dns_token = std::fs::read_to_string(&args.dns_token_file)
+        .with_context(|| format!("read token file {:?}", args.dns_token_file))?;
+    let dns_token = dns_token.trim().to_owned();
+    let zone_token = std::fs::read_to_string(&args.zone_token_file)
+        .with_context(|| format!("read token file {:?}", args.zone_token_file))?;
+    let zone_token = zone_token.trim().to_owned();
 
     // Normalise hashes to lowercase so comparisons are case-insensitive.
     let current_hash = args.current_hash.to_lowercase();
@@ -246,7 +263,7 @@ fn main() -> Result<()> {
     info!("current SPKI hash: {}", current_hash);
     info!("next SPKI hash: {}", next_hash);
 
-    let client = CfClient::new(token);
+    let client = CfClient::new(dns_token, zone_token);
 
     let zone_id = client.zone_id(&args.zone)?;
     info!("resolved zone '{}' -> '{}'", args.zone, zone_id);
