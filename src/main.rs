@@ -40,11 +40,11 @@ struct Args {
     #[arg(long, default_value_t = 3600)]
     ttl: u32,
 
-    /// Path to a file containing the Cloudflare DNS API token (plain text)
+    /// Cloudflare DNS API token
     #[arg(long, env)]
     cf_dns_api_token: String,
 
-    /// Path to a file containing the Cloudflare zone API token (plain text)
+    /// Cloudflare zone API token
     #[arg(long, env)]
     cf_zone_api_token: String,
 
