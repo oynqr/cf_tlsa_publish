@@ -262,10 +262,12 @@ fn main() -> Result<()> {
     let existing = client.list_tlsa_records(&zone_id, &args.tlsa_name)?;
     let mut published: HashMap<String, String> = HashMap::new();
     for rec in existing {
-        if let Some(data) = rec.data {
-            if data.usage == 3 && data.selector == 1 && data.matching_type == 1 {
-                published.insert(data.certificate.to_lowercase(), rec.id);
-            }
+        if let Some(data) = rec.data
+            && data.usage == 3
+            && data.selector == 1
+            && data.matching_type == 1
+        {
+            published.insert(data.certificate.to_lowercase(), rec.id);
         }
     }
 

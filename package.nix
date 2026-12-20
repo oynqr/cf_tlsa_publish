@@ -1,4 +1,10 @@
-{ lib, rustPlatform, ... }:
+{
+  lib,
+  aws-lc,
+  pkg-config,
+  rustPlatform,
+  ...
+}:
 
 rustPlatform.buildRustPackage {
   pname = "cf_tlsa_publish";
@@ -6,7 +12,10 @@ rustPlatform.buildRustPackage {
 
   src = ./.;
 
-  cargoHash = "sha256-tJl3EdUHOQsGuTRTm1/gVXk/M5j+IsolSAVLCntcqd4=";
+  cargoLock.lockFile = ./Cargo.lock;
+
+  nativeBuildInputs = [ pkg-config ];
+  buildInputs = [ aws-lc ];
 
   meta = {
     license = with lib.licenses; [
