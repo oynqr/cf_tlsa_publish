@@ -6,7 +6,7 @@ rustPlatform.buildRustPackage {
 
   src = ./.;
 
-  cargoHash = "sha256-u+Ahe+3/q/4qWa5S0YFiJF0zffpNEydTeuGIk7EfI18=";
+  cargoHash = "sha256-tJl3EdUHOQsGuTRTm1/gVXk/M5j+IsolSAVLCntcqd4=";
 
   meta = {
     license = with lib.licenses; [
