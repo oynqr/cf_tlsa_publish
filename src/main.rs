@@ -13,7 +13,11 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-use std::collections::HashMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
@@ -21,23 +25,27 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use ureq::Agent;
 
-/// Synchronise DANE TLSA 3 1 1 records for one name on Cloudflare DNS.
+/// Synchronise DANE TLSA 3 1 1 records for names in one zone on Cloudflare DNS.
 ///
 /// Publishes the current and next SPKI hashes as TLSA records and removes
 /// any stale 3 1 1 records for the same owner name.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
+    /// JSON file with the TLSA records ("-" for standard input)
+    #[arg(long, conflicts_with_all = ["tlsa_name", "ttl", "current_hash", "next_hash"])]
+    json: Option<PathBuf>,
+
     /// Cloudflare zone name (e.g. "example.com")
     #[arg(long)]
     zone: String,
 
     /// TLSA owner name (e.g. "_443._tcp.example.com")
-    #[arg(long)]
-    tlsa_name: String,
+    #[arg(long, required_unless_present = "json")]
+    tlsa_name: Option<String>,
 
     /// TTL in seconds for created records
-    #[arg(long, default_value_t = 3600)]
+    #[arg(long, default_value_t = default_ttl())]
     ttl: u32,
 
     /// Cloudflare DNS API token
@@ -49,12 +57,35 @@ struct Args {
     cf_zone_api_token: String,
 
     /// Hex-encoded SHA-256 SPKI fingerprint of the current certificate key
-    #[arg(long)]
-    current_hash: String,
+    #[arg(long, required_unless_present = "json")]
+    current_hash: Option<String>,
 
     /// Hex-encoded SHA-256 SPKI fingerprint of the pre-generated next key
-    #[arg(long)]
+    #[arg(long, required_unless_present = "json")]
+    next_hash: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TlsaRecord {
+    current_hash: String,
     next_hash: String,
+    #[serde(default = "default_ttl")]
+    ttl: u32,
+}
+
+fn default_ttl() -> u32 {
+    3600
+}
+
+fn read_tlsa_records(path: &Path) -> Result<BTreeMap<String, TlsaRecord>> {
+    let json = if path.as_os_str() == "-" {
+        io::read_to_string(io::stdin())
+    } else {
+        fs::read_to_string(path)
+    }
+    .with_context(|| format!("read {}", path.display()))?;
+    serde_json::from_str(&json).with_context(|| format!("parse {}", path.display()))
 }
 
 #[derive(Deserialize)]
@@ -246,20 +277,40 @@ fn main() -> Result<()> {
 
     let args = Args::parse();
 
-    // Normalise hashes to lowercase so comparisons are case-insensitive.
-    let current_hash = args.current_hash.to_lowercase();
-    let next_hash = args.next_hash.to_lowercase();
-
-    info!("current SPKI hash: {}", current_hash);
-    info!("next SPKI hash: {}", next_hash);
+    let tlsa_records = match args.json {
+        Some(path) => read_tlsa_records(&path)?,
+        None => BTreeMap::from([(
+            args.tlsa_name.unwrap(),
+            TlsaRecord {
+                current_hash: args.current_hash.unwrap(),
+                next_hash: args.next_hash.unwrap(),
+                ttl: args.ttl,
+            },
+        )]),
+    };
 
     let client = CfClient::new(args.cf_dns_api_token, args.cf_zone_api_token);
 
     let zone_id = client.zone_id(&args.zone)?;
     info!("resolved zone '{}' -> '{}'", args.zone, zone_id);
 
+    for (name, record) in &tlsa_records {
+        sync(&client, &zone_id, name, record).with_context(|| format!("TLSA name '{}'", name))?;
+    }
+
+    Ok(())
+}
+
+fn sync(client: &CfClient, zone_id: &str, name: &str, record: &TlsaRecord) -> Result<()> {
+    // Normalise hashes to lowercase so comparisons are case-insensitive.
+    let current_hash = record.current_hash.to_lowercase();
+    let next_hash = record.next_hash.to_lowercase();
+
+    info!("{}: current SPKI hash: {}", name, current_hash);
+    info!("{}: next SPKI hash: {}", name, next_hash);
+
     // Build a map of existing 3 1 1 records: lowercase(certificate) -> record_id.
-    let existing = client.list_tlsa_records(&zone_id, &args.tlsa_name)?;
+    let existing = client.list_tlsa_records(zone_id, name)?;
     let mut published: HashMap<String, String> = HashMap::new();
     for rec in existing {
         if let Some(data) = rec.data
@@ -274,10 +325,10 @@ fn main() -> Result<()> {
     // Publish current and next hashes if not yet present.
     for hash in [&current_hash, &next_hash] {
         if published.contains_key(hash) {
-            info!("already published: {}", hash);
+            info!("{}: already published: {}", name, hash);
         } else {
-            info!("publishing TLSA record: {}", hash);
-            client.create_tlsa(&zone_id, &args.tlsa_name, hash, args.ttl)?;
+            info!("{}: publishing TLSA record: {}", name, hash);
+            client.create_tlsa(zone_id, name, hash, record.ttl)?;
         }
     }
 
@@ -285,10 +336,10 @@ fn main() -> Result<()> {
     for (hash, record_id) in &published {
         if hash != &current_hash && hash != &next_hash {
             warn!(
-                "removing stale TLSA record (hash {}, id {})",
-                hash, record_id
+                "{}: removing stale TLSA record (hash {}, id {})",
+                name, hash, record_id
             );
-            client.delete_dns_record(&zone_id, record_id)?;
+            client.delete_dns_record(zone_id, record_id)?;
         }
     }
 
